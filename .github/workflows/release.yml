@@ -1,5 +1,5 @@
 # 发布流程：推送 v* 标签后自动构建 Linux / Windows 产物并创建 GitHub Release。
-# 也可以在 Actions 页面手动触发（此时只构建产物，不创建 Release）。
+# 也可以在 Actions 页面手动触发，此时按 Cargo.toml 中的版本号创建同名 Release。
 name: Release
 
 on:
@@ -106,14 +106,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # 从 Cargo.toml 读取版本，得出本次要发布的 tag 名
-      - name: Read version from Cargo.toml
+      # 手动触发时没有标签，从 Cargo.toml 解析版本号，作为要发布的标签名
+      - name: Resolve version from Cargo.toml
         id: ver
         shell: bash
         run: |
-          VER="$(sed -n 's/^version = "$.*$"/\1/p' Cargo.toml | head -n1)"
+          VER="$(grep -m1 '^version[[:space:]]*=' Cargo.toml | sed -E 's/^[^"]*"([^"]+)".*/\1/')"
           if [ -z "$VER" ]; then
-            echo "::error::无法从 Cargo.toml 解析出 version"
+            echo "::error::无法从 Cargo.toml 解析出版本号"
             exit 1
           fi
           echo "version=$VER" >> "$GITHUB_OUTPUT"
@@ -131,6 +131,7 @@ jobs:
 
       - uses: softprops/action-gh-release@v2
         with:
+          # 显式给出标签名；标签不存在时 GitHub 会按 target_commitish 自动创建
           tag_name: v${{ steps.ver.outputs.version }}
           target_commitish: ${{ github.sha }}
           files: dist/*
