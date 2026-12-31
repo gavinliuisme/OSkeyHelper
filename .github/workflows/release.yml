@@ -102,17 +102,36 @@ jobs:
   release:
     name: Publish release
     needs: build
-    # 手动触发时只构建不发布
-    # if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+
+      # 从 Cargo.toml 读取版本，得出本次要发布的 tag 名
+      - name: Read version from Cargo.toml
+        id: ver
+        shell: bash
+        run: |
+          VER="$(sed -n 's/^version = "$.*$"/\1/p' Cargo.toml | head -n1)"
+          if [ -z "$VER" ]; then
+            echo "::error::无法从 Cargo.toml 解析出 version"
+            exit 1
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "本次发布版本：v$VER"
+
       - uses: actions/download-artifact@v4
         with:
           pattern: keysender-*
           merge-multiple: true
           path: dist
 
+      - name: Show artifacts
+        shell: bash
+        run: ls -l dist
+
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: v${{ steps.ver.outputs.version }}
+          target_commitish: ${{ github.sha }}
           files: dist/*
           generate_release_notes: true
