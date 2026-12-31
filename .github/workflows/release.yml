@@ -1,0 +1,118 @@
+# 发布流程：推送 v* 标签后自动构建 Linux / Windows 产物并创建 GitHub Release。
+# 也可以在 Actions 页面手动触发（此时只构建产物，不创建 Release）。
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            platform: linux-x86_64
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            platform: windows-x86_64
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # gpui/freetype/xkbcommon/wayland 在 Linux 构建期需要的系统库
+      - name: Install Linux system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake libfreetype6-dev libfontconfig1-dev \
+            libxkbcommon-dev libwayland-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      # 标签版本必须与 Cargo.toml 中的版本一致，防止发错版本号
+      - name: Verify tag matches Cargo.toml version
+        if: runner.os == 'Linux' && startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF#refs/tags/}"
+          VER="$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "keysender") | .version')"
+          if [ "$TAG" != "v$VER" ]; then
+            echo "::error::标签 $TAG 与 Cargo.toml 中的版本 v$VER 不一致"
+            exit 1
+          fi
+
+      - name: Build release
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          VER="$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "keysender") | .version')"
+          DIR="keysender-${VER}-linux-x86_64"
+          mkdir "$DIR"
+          cp target/x86_64-unknown-linux-gnu/release/keysender "$DIR/"
+          cp README.md "$DIR/"
+          sed 's|^Exec=.*|Exec=keysender|' assets/keysender.desktop > "$DIR/keysender.desktop"
+          cp assets/icon.svg "$DIR/"
+          tar -czf "keysender-${VER}-linux-x86_64.tar.gz" "$DIR"
+          echo "ARCHIVE=keysender-${VER}-linux-x86_64.tar.gz" >> "$GITHUB_ENV"
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ver = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages |
+            Where-Object { $_.name -eq 'keysender' } |
+            Select-Object -ExpandProperty version
+          $dir = "keysender-$ver-windows-x86_64"
+          New-Item -ItemType Directory -Path $dir | Out-Null
+          Copy-Item target/x86_64-pc-windows-msvc/release/keysender.exe $dir/
+          Copy-Item README.md $dir/
+          Compress-Archive -Path $dir -DestinationPath "keysender-$ver-windows-x86_64.zip"
+          "ARCHIVE=keysender-$ver-windows-x86_64.zip" >> $env:GITHUB_ENV
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: keysender-${{ matrix.platform }}
+          path: keysender-*-*
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    needs: build
+    # 手动触发时只构建不发布
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: keysender-*
+          merge-multiple: true
+          path: dist
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
